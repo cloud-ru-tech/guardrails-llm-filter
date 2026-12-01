@@ -97,6 +97,7 @@ case "${1:-all}" in
     run_suite "structured"       "$HARNESS/struct_test.py"
     run_suite "config/behavior"  "$HARNESS/config_test.py"
     run_suite "stream/limit edge" "$HARNESS/stream_edge_test.py"
+    run_suite "thinking/signature" "$HARNESS/thinking_signature_test.py"
     ;;
   test-real)
     run_suite "real-model"       "$HARNESS/real_model_test.py"
@@ -109,6 +110,7 @@ case "${1:-all}" in
     run_suite "structured"       "$HARNESS/struct_test.py"
     run_suite "config/behavior"  "$HARNESS/config_test.py"
     run_suite "stream/limit edge" "$HARNESS/stream_edge_test.py"
+    run_suite "thinking/signature" "$HARNESS/thinking_signature_test.py"
     if curl -fsS -m3 "$REAL_MODEL_URL/v1/models" >/dev/null 2>&1; then
       run_suite "real-model"     "$HARNESS/real_model_test.py"
     else

@@ -509,8 +509,16 @@ func handleMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	reply := messagesText(req)
 
-	if r.Header.Get("X-Echo-Mode") == "tool" {
+	echoMode := r.Header.Get("X-Echo-Mode")
+	if echoMode == "tool" {
 		serveMessagesTool(w, reply, req.Stream, chunkSize(r))
+		return
+	}
+	if echoMode == "thinking" {
+		// Streaming thinking block + signature_delta + optional tool_use.
+		// Used by thinking_signature_test.py to assert signature stays terminal
+		// when demask holds a pending tail (issue #56).
+		serveMessagesThinking(w, reply, chunkSize(r))
 		return
 	}
 	if req.Stream {
@@ -658,6 +666,58 @@ func serveResponsesTool(w http.ResponseWriter, text string, stream bool, n int) 
 		"output_index": 0, "item": doneItem})
 	emit("response.completed", map[string]any{"type": "response.completed",
 		"response": map[string]any{"id": "resp_e2e", "status": "completed", "output": []any{doneItem}}})
+}
+
+// serveMessagesThinking emits a correct Anthropic streaming thinking block
+// (thinking_delta fragments → signature_delta → content_block_stop) followed
+// by a small tool_use block. signature_delta is the last event of the thinking
+// block on the wire — the guardrails demask path must preserve that order.
+func serveMessagesThinking(w http.ResponseWriter, text string, n int) {
+	if n <= 0 {
+		n = 5
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	flusher, _ := w.(http.Flusher)
+	emit := func(event string, payload map[string]any) {
+		data := jmarshal(payload)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
+	thinking := text
+	if thinking == "" {
+		thinking = "I will run the commands one by one."
+	}
+	emit("message_start", map[string]any{"type": "message_start",
+		"message": map[string]any{"id": "msg_e2e", "type": "message", "role": "assistant",
+			"content": []any{}, "model": "e2e", "stop_reason": nil,
+			"usage": map[string]any{"input_tokens": 10, "output_tokens": 0}}})
+	emit("content_block_start", map[string]any{"type": "content_block_start", "index": 0,
+		"content_block": map[string]any{"type": "thinking", "thinking": "", "signature": ""}})
+	for _, piece := range chunkRunes(thinking, n) {
+		emit("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
+			"delta": map[string]any{"type": "thinking_delta", "thinking": piece}})
+		time.Sleep(2 * time.Millisecond)
+	}
+	emit("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0,
+		"delta": map[string]any{"type": "signature_delta", "signature": "sig-abc123"}})
+	emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+
+	args := toolArgsJSON(text)
+	emit("content_block_start", map[string]any{"type": "content_block_start", "index": 1,
+		"content_block": map[string]any{"type": "tool_use", "id": "toolu_1", "name": "echo", "input": map[string]any{}}})
+	for _, piece := range chunkRunes(args, 6) {
+		emit("content_block_delta", map[string]any{"type": "content_block_delta", "index": 1,
+			"delta": map[string]any{"type": "input_json_delta", "partial_json": piece}})
+		time.Sleep(2 * time.Millisecond)
+	}
+	emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": 1})
+	emit("message_delta", map[string]any{"type": "message_delta",
+		"delta": map[string]any{"stop_reason": "tool_use", "stop_sequence": nil},
+		"usage": map[string]any{"output_tokens": 10}})
+	emit("message_stop", map[string]any{"type": "message_stop"})
 }
 
 // serveMessagesTool emits an Anthropic tool_use block.
