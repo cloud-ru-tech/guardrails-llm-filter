@@ -46,6 +46,7 @@ type Processor struct {
 	outputBuf []byte                          // accumulated output for the current ProcessChunk call
 	demaskers map[demaskerKey]common.Demasker // one Demasker per (blockIndex, field)
 	blocks        map[int]*blockAccum             // per-block accumulator and state (block type, raw text, JSON depth)
+	heldSig       map[int][]byte                  // signature_delta frames deferred until after demask flush
 	doneSent      bool                            // true if we've already forwarded the [DONE] frame
 	captureMasked bool                            // record pre-demask text for the audit trail
 	masked        common.MaskedTextRecorder       // pre-demask text content for the audit trail
@@ -84,6 +85,7 @@ func New(factory common.DemaskerFactoryFn, opts ...Option) *Processor {
 		newDemasker: factory,
 		demaskers:   make(map[demaskerKey]common.Demasker),
 		blocks:      make(map[int]*blockAccum),
+		heldSig:     make(map[int][]byte),
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -187,11 +189,26 @@ func (p *Processor) handleContentBlockStart(_ context.Context, pf common.ParsedF
 // handleContentBlockDelta is the only routing arm that mutates frame
 // contents. We branch on `delta.type`: text_delta / thinking_delta /
 // input_json_delta carry demaskable text in known string fields;
-// signature_delta and citations_delta (and anything else) are passed
-// through unchanged.
+// signature_delta is buffered until after the demask flush so it stays
+// the terminal delta of a thinking block; citations_delta (and anything
+// else) are passed through unchanged.
 func (p *Processor) handleContentBlockDelta(ctx context.Context, pf common.ParsedFrame) {
 	idx := int(gjson.GetBytes(pf.Data, "index").Int())
 	deltaType := gjson.GetBytes(pf.Data, "delta.type").String()
+
+	// signature_delta must remain the last delta of a thinking block.
+	// When a demasker holds a pending tail (maxPending > 0 because a
+	// masking rule fired on the request), that tail is re-emitted as a
+	// synthetic thinking_delta on content_block_stop. If we forwarded the
+	// signature immediately, the synthetic thinking would land after it
+	// and break Anthropic clients that treat signature_delta as terminal.
+	if deltaType == "signature_delta" {
+		if idx >= 0 {
+			// Keep the last signature if upstream sends more than one.
+			p.heldSig[idx] = append([]byte(nil), pf.Original...)
+		}
+		return
+	}
 
 	var (
 		field        fieldType
@@ -214,7 +231,7 @@ func (p *Processor) handleContentBlockDelta(ctx context.Context, pf common.Parse
 		fragment = gjson.GetBytes(pf.Data, valuePath).String()
 		flushOnClose = true
 	default:
-		// signature_delta, citations_delta, anything unknown: passthrough.
+		// citations_delta, anything unknown: passthrough.
 		p.writeOutput(pf.Original)
 		return
 	}
@@ -270,15 +287,30 @@ func (p *Processor) handleContentBlockDelta(ctx context.Context, pf common.Parse
 // handleContentBlockStop flushes the block's demasker so any buffered text
 // is emitted as a synthetic content_block_delta BEFORE the stop event,
 // preserving the invariant that deltas arrive between start and stop.
+// A held signature_delta is emitted after the demask flush and before
+// stop, so it remains the last delta of the block.
 func (p *Processor) handleContentBlockStop(ctx context.Context, pf common.ParsedFrame) {
 	idx := int(gjson.GetBytes(pf.Data, "index").Int())
 	p.flushBlock(ctx, idx)
+	p.emitHeldSignature(idx)
 	p.writeOutput(pf.Original)
 	// We deliberately keep the block entry around: a stop event ends the
 	// block but doesn't release the accumulator memory until ProcessChunk
 	// returns. The demasker map entry stays too — Anthropic doesn't reuse
 	// indices within a single message, so this can't cause leakage across
 	// blocks. The whole Processor is garbage-collected at end of stream.
+}
+
+// emitHeldSignature writes a previously buffered signature_delta for idx,
+// if any, and clears it. Call only after flushBlock so the signature is
+// the last delta of the block.
+func (p *Processor) emitHeldSignature(idx int) {
+	sig, ok := p.heldSig[idx]
+	if !ok {
+		return
+	}
+	p.writeOutput(sig)
+	delete(p.heldSig, idx)
 }
 
 // emitDeltaFrame rebuilds a content_block_delta frame from the original
@@ -399,6 +431,18 @@ func (p *Processor) flushAllBlocks(ctx context.Context) {
 		}
 		seen[key.blockIndex] = true
 		p.flushBlock(ctx, key.blockIndex)
+		p.emitHeldSignature(key.blockIndex)
+	}
+	// Signatures buffered for blocks that never created a demasker (or
+	// arrived without a matching content_block_stop) still need to leave.
+	if len(p.heldSig) > 0 {
+		remaining := make([]int, 0, len(p.heldSig))
+		for idx := range p.heldSig {
+			remaining = append(remaining, idx)
+		}
+		for _, idx := range remaining {
+			p.emitHeldSignature(idx)
+		}
 	}
 }
 

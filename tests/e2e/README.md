@@ -72,6 +72,7 @@ After changing service code:
 | tool-call | `tool_test.py` | tool arguments demask to valid JSON incl. values with `"`/`\` (all 3 APIs, stream+non-stream) |
 | structured | `struct_test.py` | multi-field masking: system, tool_use.input, tool_result, instructions, input items, function_call_output (string+array), chat multi/tool_calls |
 | stream/limit edge | `stream_edge_test.py` | streaming intent read from the request body's `stream` field even when upstream mislabels its `Content-Type` (not `text/event-stream`); `GUARDRAILS_MAX_REQUEST_BYTES` rejects an over-limit body with `413` |
+| thinking/signature | `thinking_signature_test.py` | Anthropic thinking block: `signature_delta` stays terminal when demask holds a pending tail (rule triggered vs passthrough); tool_use JSON still round-trips |
 | config/behavior | `config_test.py` | API trust boundary (unauthenticated by design), rules CRUD, `setenabled` on a built-in, override-header narrowing (narrow/none/garbage), detect mode, audit (never stores originals by default) |
 | real-model | `real_model_test.py` | full pipeline against a live LLM: masking on request, valid framing, no placeholder leak |
 
@@ -92,7 +93,7 @@ upstream received).
 python3 gen_base_plan.py [dataset.jsonl] [out.jsonl]   # dataset → base plan (all APIs × modes)
 python3 gen_expanded.py                                # writes tests/dataset/guardrails_dataset_expanded.jsonl + plan_expanded.jsonl
 python3 driver.py <plan.jsonl> [--out r.json] [--verbose]
-python3 tool_test.py | struct_test.py | stream_edge_test.py | real_model_test.py | config_test.py
+python3 tool_test.py | struct_test.py | stream_edge_test.py | thinking_signature_test.py | real_model_test.py | config_test.py
 python3 analyze_leak2.py                               # classify any driver leak flags: real vs artifact
 ```
 

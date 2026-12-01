@@ -373,8 +373,14 @@ func TestProcessor_ThinkingBlock_DemaskedAndSignaturePassthrough(t *testing.T) {
 	payloads := dataPayloads(t, out)
 
 	var thinkingFound, sigFound bool
+	var deltaTypes []string
 	for _, pld := range payloads {
-		switch gjson.Get(pld, "delta.type").String() {
+		if gjson.Get(pld, "type").String() != "content_block_delta" {
+			continue
+		}
+		dt := gjson.Get(pld, "delta.type").String()
+		deltaTypes = append(deltaTypes, dt)
+		switch dt {
 		case "thinking_delta":
 			assert.Equal(t, "Considering Alice's request", gjson.Get(pld, "delta.thinking").String())
 			thinkingFound = true
@@ -385,6 +391,104 @@ func TestProcessor_ThinkingBlock_DemaskedAndSignaturePassthrough(t *testing.T) {
 	}
 	assert.True(t, thinkingFound, "thinking delta should be present")
 	assert.True(t, sigFound, "signature delta should pass through")
+	require.NotEmpty(t, deltaTypes)
+	assert.Equal(t, "signature_delta", deltaTypes[len(deltaTypes)-1],
+		"signature_delta must be the last delta of the thinking block; got %v", deltaTypes)
+}
+
+// Regression for cloud-ru-tech/guardrails-llm-filter#56: when the demasker
+// buffers a pending tail (as it does whenever a masking rule fired on the
+// request and maxPending > 0), the held thinking text must be flushed BEFORE
+// signature_delta. Emitting it after signature_delta breaks Anthropic clients
+// that treat signature_delta as terminal for a thinking block (Claude Code
+// truncates thinking / empty tool_use).
+func TestProcessor_ThinkingBlock_SignatureRemainsTerminalWhenDemaskerBuffers(t *testing.T) {
+	p := New(bufferingReplacing("<NAME_1>", "Alice"))
+
+	body := frame("content_block_start", blockStart(0, "thinking")) +
+		frame("content_block_delta", thinkingDelta(0, "Considering ")) +
+		frame("content_block_delta", thinkingDelta(0, "<NAME_1>'s ")) +
+		frame("content_block_delta", thinkingDelta(0, "request. Run the commands one by one.")) +
+		frame("content_block_delta", signatureDelta(0, "sig-abc123")) +
+		frame("content_block_stop", blockStop(0)) +
+		doneFrame()
+
+	out := processAll(t, p, []string{body})
+	payloads := dataPayloads(t, out)
+
+	var deltaTypes []string
+	var thinkingParts []string
+	var sig string
+	for _, pld := range payloads {
+		if gjson.Get(pld, "type").String() != "content_block_delta" {
+			continue
+		}
+		dt := gjson.Get(pld, "delta.type").String()
+		deltaTypes = append(deltaTypes, dt)
+		switch dt {
+		case "thinking_delta":
+			thinkingParts = append(thinkingParts, gjson.Get(pld, "delta.thinking").String())
+		case "signature_delta":
+			sig = gjson.Get(pld, "delta.signature").String()
+		}
+	}
+
+	require.NotEmpty(t, deltaTypes)
+	assert.Equal(t, "signature_delta", deltaTypes[len(deltaTypes)-1],
+		"signature_delta must be last content_block_delta before stop; got %v", deltaTypes)
+	assert.Equal(t, "sig-abc123", sig)
+	assert.Equal(t, "Considering Alice's request. Run the commands one by one.",
+		strings.Join(thinkingParts, ""))
+
+	// Framing: start → thinking delta(s) → signature → stop → [DONE]
+	types := make([]string, 0, len(payloads))
+	for _, pld := range payloads {
+		types = append(types, gjson.Get(pld, "type").String())
+	}
+	require.GreaterOrEqual(t, len(types), 4)
+	assert.Equal(t, "content_block_start", types[0])
+	assert.Equal(t, "content_block_stop", types[len(types)-2])
+	assert.Equal(t, "[DONE]", payloads[len(payloads)-1])
+}
+
+// Same ordering invariant with a real demask.Factory whose maxPending holds
+// back a suffix of every non-flush chunk (the production path that surfaces
+// issue #56 when a request triggers at least one masking rule).
+func TestProcessor_ThinkingBlock_SignatureTerminal_RealDemaskerPendingTail(t *testing.T) {
+	provider := demask.NewProvider(fakeDemaskRegistry{}, nil)
+	factory := provider.NewFactory(models.MaskingState{Replacements: []models.Replacement{
+		{RuleID: "name", Original: "Alice", Placeholder: "<NAME_1>"},
+	}})
+	p := New(func() common.Demasker { return factory.Demasker() })
+
+	// Short fragments so the last maxPending bytes are held across the
+	// signature boundary and only released on content_block_stop flush.
+	body := frame("content_block_start", blockStart(0, "thinking")) +
+		frame("content_block_delta", thinkingDelta(0, "I will ru")) +
+		frame("content_block_delta", thinkingDelta(0, "n the commands one by one.")) +
+		frame("content_block_delta", signatureDelta(0, "sig-abc123")) +
+		frame("content_block_stop", blockStop(0)) +
+		doneFrame()
+
+	out := processAll(t, p, []string{body})
+
+	var deltaTypes []string
+	var thinking strings.Builder
+	for _, pld := range dataPayloads(t, out) {
+		if gjson.Get(pld, "type").String() != "content_block_delta" {
+			continue
+		}
+		dt := gjson.Get(pld, "delta.type").String()
+		deltaTypes = append(deltaTypes, dt)
+		if dt == "thinking_delta" {
+			thinking.WriteString(gjson.Get(pld, "delta.thinking").String())
+		}
+	}
+	require.NotEmpty(t, deltaTypes)
+	assert.Equal(t, "signature_delta", deltaTypes[len(deltaTypes)-1],
+		"held demask tail must not follow signature_delta; got %v", deltaTypes)
+	assert.Equal(t, "I will run the commands one by one.", thinking.String())
+	assert.Contains(t, deltaTypes, "thinking_delta")
 }
 
 func TestProcessor_PartialFrameAcrossChunks(t *testing.T) {
