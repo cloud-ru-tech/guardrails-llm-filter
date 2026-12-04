@@ -9,13 +9,17 @@ var (
 	EventPrefix  = []byte("event: ")
 	DoneSentinel = []byte("[DONE]")
 
-	// dataLinePrefix matches a "data:" field line without assuming the leading
-	// space. Per the SSE spec the single space after the colon is optional and
-	// stripped, so `data:{...}` (emitted by some OpenAI-compatible backends) is
-	// as valid as `data: {...}`. Classification matches this bare prefix and
-	// trims one optional space; BuildEventFrame still emits canonical DataPrefix.
-	dataLinePrefix = []byte("data:")
-	dataLineSpace  = []byte(" ")
+	// eventLinePrefix and dataLinePrefix match field lines without assuming
+	// the leading space. Per the SSE spec the single space after the colon is
+	// optional and stripped, so `event:content_block_delta` and `data:{...}`
+	// (emitted by some backends, notably the Qwen MaaS Anthropic app) are as
+	// valid as the spaced form. Classification matches these bare prefixes and
+	// trims one optional space; BuildEventFrame still emits the canonical
+	// spaced form — a rebuilt frame with an empty event name is dropped by
+	// clients that dispatch on the SSE event name.
+	eventLinePrefix = []byte("event:")
+	dataLinePrefix  = []byte("data:")
+	fieldSpace      = []byte(" ")
 )
 
 // FrameKind classifies a single named-event SSE frame.
@@ -34,8 +38,8 @@ const (
 // ParsedFrame is the result of inspecting a single frame.
 type ParsedFrame struct {
 	Kind FrameKind
-	// Event is the event name without the "event: " prefix; only set for
-	// FrameEvent.
+	// Event is the event name with the "event:" prefix and one optional
+	// following space stripped; only set for FrameEvent.
 	Event []byte
 	// Data is the JSON payload without the "data: " prefix; only set for
 	// FrameEvent.
@@ -70,11 +74,12 @@ func ClassifyFrame(frame []byte) ParsedFrame {
 		}
 
 		switch {
-		case bytes.HasPrefix(trimmed, EventPrefix):
-			eventName = trimmed[len(EventPrefix):]
+		case bytes.HasPrefix(trimmed, eventLinePrefix):
+			// SSE spec: strip a single optional leading space after "event:".
+			eventName = bytes.TrimPrefix(trimmed[len(eventLinePrefix):], fieldSpace)
 		case bytes.HasPrefix(trimmed, dataLinePrefix):
 			// SSE spec: strip a single optional leading space after "data:".
-			payload := bytes.TrimPrefix(trimmed[len(dataLinePrefix):], dataLineSpace)
+			payload := bytes.TrimPrefix(trimmed[len(dataLinePrefix):], fieldSpace)
 			if bytes.Equal(payload, DoneSentinel) {
 				pf.Kind = FrameDone
 				return pf

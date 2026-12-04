@@ -260,6 +260,23 @@ func TestProcessor_TextBlock_Demasking(t *testing.T) {
 	assert.Equal(t, "Contact me at alice@example.com for details.", gjson.Get(payloads[1], "delta.text").String())
 }
 
+func TestProcessor_EventLineWithoutSpace_KeepsEventName(t *testing.T) {
+	p := New(replacing("<EMAIL_1>", "alice@example.com"))
+
+	// Qwen MaaS emits `event:NAME` without the optional space after the colon.
+	// The demasker returns each chunk inline, so the frames are rebuilt from
+	// the parsed event name; an empty name would make clients drop the delta.
+	body := "event:content_block_start\ndata:" + blockStart(0, "text") + "\n\n" +
+		"event:content_block_delta\ndata:" + textDelta("Contact <EMAIL_1>") + "\n\n" +
+		"event:content_block_stop\ndata:" + blockStop(0) + "\n\n"
+
+	out := processAll(t, p, []string{body})
+
+	assert.Contains(t, string(out), "event: content_block_delta\ndata:")
+	assert.Contains(t, string(out), "alice@example.com")
+	assert.NotContains(t, eventNames(t, out), "")
+}
+
 func TestProcessor_ToolUse_JSONDepthFlush(t *testing.T) {
 	// Build a tool_use block whose partial_json arrives in fragments that
 	// only complete the JSON object on the last fragment. The demasker
