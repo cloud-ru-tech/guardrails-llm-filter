@@ -58,6 +58,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Anthropic SSE: `signature_delta` is now held until the block's
+  `content_block_stop` and emitted after the demasker has flushed any held
+  thinking/tool-input tail. Previously a held thinking tail was re-emitted as a
+  synthetic `thinking_delta` **after** `signature_delta`, so the signature was
+  no longer the last event of the block as Anthropic clients require (Claude
+  Code truncated such thinking blocks and could mis-assemble the following
+  `tool_use` input). The signature is also flushed before `message_stop`/EOS if
+  the upstream never closes the block. Added regression tests.
 - Anthropic `/v1/messages` requests: `tool_use.input` is now masked per decoded
   string leaf. Previously the raw JSON object text was regex-scanned: PII
   containing quotes/backslashes/escapes could be missed entirely, and when a
