@@ -1875,11 +1875,11 @@ func TestFioRuFormats(t *testing.T) {
 		// word before the comma does not drag the greeting into the match.
 		{"comma-inverted", "Ответственный: Смирнов, Пётр Ильич", "Смирнов, Пётр Ильич"},
 		{"comma-inverted-female", "Ковалёва, Анна Сергеевна — отдел кадров", "Ковалёва, Анна Сергеевна"},
+		{"comma-inverted-hyphenated", "Петрова-Водкина, Анна Сергеевна — отдел кадров", "Петрова-Водкина, Анна Сергеевна"},
 		{"comma-inverted-all-caps", "подпись: СМИРНОВ, ИВАН ПЕТРОВИЧ", "СМИРНОВ, ИВАН ПЕТРОВИЧ"},
-		// Issue #35: a hyphenated compound name is ONE name, in either the
-		// first-name or the surname slot.
+		// Issue #35: a hyphenated compound name is ONE name, in either word order.
 		{"hyphenated-name-middle", "заявитель Смирнова Анна-Мария Сергеевна принята", "Смирнова Анна-Мария Сергеевна"},
-		{"hyphenated-name-first", "пропуск для Анна-Мария Смирнова Сергеевна", "Анна-Мария Смирнова Сергеевна"},
+		{"hyphenated-name-first", "пропуск для Анна-Мария Сергеевна Смирнова", "Анна-Мария Сергеевна Смирнова"},
 	} {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {

@@ -221,7 +221,7 @@ sequenceDiagram
 пара инициалов с точками (`pii.fio-ru.initials`). Обратная сторона — перечисленные
 ниже формы **не детектируются**. Это список известных ограничений, а не список
 багов: если форма нужна в вашем трафике, закройте её кастомным правилом
-(`docs/rules-engine/custom-rules.md`) с более сильным контекстным якорем.
+([custom-rules.md](custom-rules.md)) с более сильным контекстным якорем.
 
 | Не детектируется | Пример | Почему |
 |---|---|---|
@@ -236,4 +236,4 @@ sequenceDiagram
 запятой (`Смирнов, Пётр Ильич`) и инициалы с точками.
 
 Метрики детекции на публичных датасетах (в т.ч. per-type recall для `NAME`) — в
-[tests/benchmarks/pii_recall](../benchmarks/pii_recall/README.md).
+[tests/benchmarks/pii_recall](../../tests/benchmarks/pii_recall/README.md).
