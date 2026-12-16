@@ -57,7 +57,7 @@ data-path нет. Management API определяется контрактом (
 
 ## Модуль
 
-`github.com/cloud-ru-tech/guardrails-llm-filter`, Go 1.26. Приватных зависимостей нет;
+`github.com/cloud-ru-tech/guardrails-llm-filter`, Go 1.27. Приватных зависимостей нет;
 заметные публичные: `tidwall/gjson+sjson` (извлечение/патч JSON), `redis/go-redis/v9`,
 `jackc/pgx/v5`, `caarlos0/env/v11`, `goccy/go-yaml`, middleware и prometheus из
 `grpc-ecosystem`, `anthropics/anthropic-sdk-go` (только типы ответов). Только для тестов:

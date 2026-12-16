@@ -1,4 +1,4 @@
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27-alpine AS builder
 WORKDIR /src
 COPY main.go .
 RUN go mod init mock-llm && CGO_ENABLED=0 go build -o /out/mock-llm .
