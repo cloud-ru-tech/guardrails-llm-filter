@@ -262,7 +262,8 @@ alexen2/alrosait нет.</sub>
 | Переменная | По умолчанию | Описание |
 |---|---|---|
 | `GUARDRAILS_LISTEN_ADDR` | `:8080` | data-plane HTTP-адрес (сюда обращаются клиенты) |
-| `GUARDRAILS_UPSTREAM_BASE_URL` | — | **обязательно**: базовый URL upstream LLM-провайдера; путь запроса дописывается к нему |
+| `GUARDRAILS_UPSTREAM_REQUIRED` | `true` | требовать upstream на старте (fail-fast); `false` — scan-only режим без upstream (`/v1/scan`, management API и `/healthz`/`/readyz` активны, прокси-запросы возвращают `502`) |
+| `GUARDRAILS_UPSTREAM_BASE_URL` | — | **обязательно** (если `UPSTREAM_REQUIRED=true` и не задан `PATH_BASE_URLS`): базовый URL upstream LLM-провайдера; путь запроса дописывается к нему |
 | `GUARDRAILS_UPSTREAM_TIMEOUT` | `120s` | таймаут заголовков ответа upstream (время до первого байта); не ограничивает стриминговое тело, чья жизнь следует за соединением клиента; `0` отключает |
 | `GUARDRAILS_UPSTREAM_MAX_IDLE_CONNS` | `100` | пул соединений upstream: максимум idle-соединений |
 | `GUARDRAILS_UPSTREAM_MAX_IDLE_CONNS_PER_HOST` | `100` | пул соединений upstream: максимум idle на хост |

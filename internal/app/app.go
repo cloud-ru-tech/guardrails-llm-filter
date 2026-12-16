@@ -308,6 +308,9 @@ func (e *App) Gateway() *gateway.Handler {
 	if e.gateway != nil {
 		return e.gateway
 	}
+	if e.cfg.Upstream.Required && e.cfg.Upstream.BaseURL == "" && len(e.cfg.Upstream.PathBaseURLs) == 0 {
+		panic(fmt.Errorf("no upstream configured: set GUARDRAILS_UPSTREAM_BASE_URL or GUARDRAILS_UPSTREAM_PATH_BASE_URLS (or GUARDRAILS_UPSTREAM_REQUIRED=false for scan-only mode)"))
+	}
 	// The interface value must be a nil literal when audit is disabled — a
 	// typed-nil *audit.Recorder would defeat the gateway's nil check.
 	var recorder gateway.AuditRecorder
@@ -324,10 +327,6 @@ func (e *App) Gateway() *gateway.Handler {
 	if err != nil {
 		panic(fmt.Errorf("create gateway handler: %w", err))
 	}
-		if e.cfg.Upstream.BaseURL == "" && len(e.cfg.Upstream.PathBaseURLs) == 0 {
-			logging.Info(context.Background(), "No upstream configured — gateway (data-plane proxy) disabled. Management API + scan endpoint remain active.")
-			return nil
-		}
 	e.gateway = gw
 	return e.gateway
 }
@@ -339,14 +338,10 @@ func (e *App) GatewayServer() *http.Server {
 	if e.gatewayServer != nil {
 		return e.gatewayServer
 	}
-	gw := e.Gateway()
-	if gw == nil {
-		return nil
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", livenessHandler)
 	mux.HandleFunc("GET /readyz", readinessHandler)
-	mux.Handle("/", gw)
+	mux.Handle("/", e.Gateway())
 	e.gatewayServer = &http.Server{
 		Addr:              e.cfg.ListenAddr,
 		Handler:           mux,
@@ -388,20 +383,22 @@ func (e *App) Start(ctx context.Context) error {
 			"retention", e.cfg.Audit.Retention.String())
 	}
 
-		if gatewaySrv := e.GatewayServer(); gatewaySrv != nil {
-			go func() {
-				logging.Info(ctx, "Starting gateway server", "addr", gatewaySrv.Addr, "upstream", e.cfg.Upstream.BaseURL)
-				if err := gatewaySrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-					logging.Error(ctx, "gateway server error", err)
-				}
-			}()
+	gatewaySrv := e.GatewayServer()
+	go func() {
+		if e.cfg.Upstream.BaseURL == "" && len(e.cfg.Upstream.PathBaseURLs) == 0 {
+			logging.Info(ctx, "Starting gateway server (scan-only: no upstream configured, proxy requests return 502)", "addr", gatewaySrv.Addr)
 		} else {
-			logging.Info(ctx, "Gateway server skipped (no upstream configured) — management API + scan endpoint are active")
+			logging.Info(ctx, "Starting gateway server", "addr", gatewaySrv.Addr, "upstream", e.cfg.Upstream.BaseURL)
 		}
+		if err := gatewaySrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logging.Error(ctx, "gateway server error", err)
+		}
+	}()
 
+	metricsSrv := e.MetricsServer()
 	go func() {
 		logging.Info(ctx, "Starting metrics server", "port", e.cfg.MetricsPort)
-		if err := e.MetricsServer().ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := metricsSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			logging.Error(ctx, "metrics server error", err)
 		}
 	}()
@@ -444,7 +441,10 @@ func (e *App) Start(ctx context.Context) error {
 		// Shut the data plane first so no new masking work starts, then the
 		// ops/control servers. Shutdown drains in-flight requests (bounded by
 		// shutdownCtx), including long-lived SSE responses.
-		gatewayErr := e.GatewayServer().Shutdown(shutdownCtx)
+		var gatewayErr error
+		if e.gatewayServer != nil {
+			gatewayErr = e.gatewayServer.Shutdown(shutdownCtx)
+		}
 
 		var apiErr error
 		if e.apiServer != nil {
@@ -466,7 +466,10 @@ func (e *App) Start(ctx context.Context) error {
 			}
 		}
 
-		metricsErr := e.MetricsServer().Shutdown(shutdownCtx)
+		var metricsErr error
+		if e.metricsServer != nil {
+			metricsErr = e.metricsServer.Shutdown(shutdownCtx)
+		}
 
 		// Drain the audit recorder before closing the store so in-flight
 		// (detached) writes are not lost. Bounded by shutdownCtx.
