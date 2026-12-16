@@ -58,6 +58,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Anthropic SSE: `event:` field lines without a space after the colon
+  (`event:content_block_delta`, valid per the SSE spec) are now classified
+  correctly so rebuilt delta frames keep their event name.
 - Anthropic SSE: `signature_delta` is now held until the block's
   `content_block_stop` and emitted after the demasker has flushed any held
   thinking/tool-input tail. Previously a held thinking tail was re-emitted as a

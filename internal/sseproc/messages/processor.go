@@ -46,14 +46,14 @@ type Processor struct {
 	tailBuf   []byte                          // bytes of an incomplete SSE frame carried between chunks
 	outputBuf []byte                          // accumulated output for the current ProcessChunk call
 	demaskers map[demaskerKey]common.Demasker // one Demasker per (blockIndex, field)
-	blocks        map[int]*blockAccum             // per-block accumulator and state (block type, raw text, JSON depth)
+	blocks    map[int]*blockAccum             // per-block accumulator and state (block type, raw text, JSON depth)
 	// heldSignatures holds signature_delta frames until content_block_stop:
 	// the demasker can flush a held thinking tail from handleContentBlockStop,
 	// and Anthropic clients require signature_delta to be the block's last event.
-	heldSignatures map[int][]byte
-	doneSent      bool                            // true if we've already forwarded the [DONE] frame
-	captureMasked bool                            // record pre-demask text for the audit trail
-	masked        common.MaskedTextRecorder       // pre-demask text content for the audit trail
+	heldSignatures map[int][][]byte
+	doneSent       bool                      // true if we've already forwarded the [DONE] frame
+	captureMasked  bool                      // record pre-demask text for the audit trail
+	masked         common.MaskedTextRecorder // pre-demask text content for the audit trail
 }
 
 // MaskedResponseText returns the accumulated masked (pre-demask) text/thinking
@@ -89,7 +89,7 @@ func New(factory common.DemaskerFactoryFn, opts ...Option) *Processor {
 		newDemasker:    factory,
 		demaskers:      make(map[demaskerKey]common.Demasker),
 		blocks:         make(map[int]*blockAccum),
-		heldSignatures: make(map[int][]byte),
+		heldSignatures: make(map[int][][]byte),
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -175,8 +175,9 @@ func (p *Processor) handleEventFrame(ctx context.Context, pf common.ParsedFrame)
 	case "content_block_stop":
 		p.handleContentBlockStop(ctx, pf)
 	case "message_stop":
-		// Any signature still held belongs to a block the upstream never
-		// closed properly; emit it before the terminal event.
+		// Flush any unclosed block's buffered tail before its held signature
+		// and before the terminal event.
+		p.flushAllBlocks(ctx)
 		p.flushHeldSignatures()
 		p.writeOutput(pf.Original)
 	default:
@@ -200,8 +201,8 @@ func (p *Processor) handleContentBlockStart(_ context.Context, pf common.ParsedF
 // handleContentBlockDelta is the only routing arm that mutates frame
 // contents. We branch on `delta.type`: text_delta / thinking_delta /
 // input_json_delta carry demaskable text in known string fields;
-// signature_delta and citations_delta (and anything else) are passed
-// through unchanged.
+// signature_delta is held until content_block_stop; citations_delta (and
+// anything else) are passed through unchanged.
 func (p *Processor) handleContentBlockDelta(ctx context.Context, pf common.ParsedFrame) {
 	idx := int(gjson.GetBytes(pf.Data, "index").Int())
 	deltaType := gjson.GetBytes(pf.Data, "delta.type").String()
@@ -231,7 +232,7 @@ func (p *Processor) handleContentBlockDelta(ctx context.Context, pf common.Parse
 		// is flushed there as a synthetic thinking_delta, and Anthropic
 		// clients require signature_delta to be the block's last event.
 		if idx >= 0 {
-			p.heldSignatures[idx] = append([]byte(nil), pf.Original...)
+			p.heldSignatures[idx] = append(p.heldSignatures[idx], append([]byte(nil), pf.Original...))
 			return
 		}
 		p.writeOutput(pf.Original)
@@ -298,8 +299,10 @@ func (p *Processor) handleContentBlockStop(ctx context.Context, pf common.Parsed
 	p.flushBlock(ctx, idx)
 	// The held signature must come after the flushed tail: clients expect
 	// signature_delta to be the last event of the block.
-	if sig, ok := p.heldSignatures[idx]; ok {
-		p.writeOutput(sig)
+	if sigs, ok := p.heldSignatures[idx]; ok {
+		for _, sig := range sigs {
+			p.writeOutput(sig)
+		}
 		delete(p.heldSignatures, idx)
 	}
 	p.writeOutput(pf.Original)
@@ -431,12 +434,15 @@ func (p *Processor) flushHeldSignatures() {
 	}
 	sort.Ints(idxs)
 	for _, idx := range idxs {
-		p.writeOutput(p.heldSignatures[idx])
+		for _, sig := range p.heldSignatures[idx] {
+			p.writeOutput(sig)
+		}
 		delete(p.heldSignatures, idx)
 	}
 }
 
-// flushAllBlocks flushes every active demasker. Used on [DONE] and on EOS.
+// flushAllBlocks flushes every active demasker. Used on message_stop, [DONE]
+// and on EOS.
 func (p *Processor) flushAllBlocks(ctx context.Context) {
 	// Walk demaskers (not blocks) so we don't flush a block that never had
 	// a demasker created.

@@ -878,16 +878,58 @@ func TestThinkingBlock_HeldSignatureFlushedBeforeMessageStop(t *testing.T) {
 		}
 		seq = append(seq, typ)
 	}
-	sigPos, stopPos := -1, -1
+	thinkPos, sigPos, stopPos := -1, -1, -1
 	for i, typ := range seq {
 		switch typ {
+		case "thinking_delta":
+			thinkPos = i
 		case "signature_delta":
 			sigPos = i
 		case "message_stop":
 			stopPos = i
 		}
 	}
+	require.NotEqual(t, -1, thinkPos, "buffered thinking_delta must be flushed")
 	require.NotEqual(t, -1, sigPos, "signature_delta must be emitted, not dropped")
 	require.NotEqual(t, -1, stopPos, "message_stop must be emitted")
+	assert.Less(t, thinkPos, sigPos, "buffered thinking_delta must precede signature_delta")
 	assert.Less(t, sigPos, stopPos, "signature_delta must precede message_stop")
+}
+
+func TestThinkingBlock_MultipleBlocksAndChunkedSignature(t *testing.T) {
+	p := New(buffering())
+
+	body := frame("content_block_start", blockStart(0, "thinking")) +
+		frame("content_block_delta", thinkingDelta(0, "First.")) +
+		frame("content_block_delta", signatureDelta(0, "sig-0")) +
+		frame("content_block_stop", blockStop(0)) +
+		frame("content_block_start", blockStart(1, "thinking")) +
+		frame("content_block_delta", thinkingDelta(1, "Second.")) +
+		frame("content_block_delta", signatureDelta(1, "sig-1a")) +
+		frame("content_block_delta", signatureDelta(1, "sig-1b")) +
+		frame("content_block_stop", blockStop(1)) +
+		frame("message_stop", messageStop())
+
+	out := processAll(t, p, []string{body})
+
+	var got []string
+	for _, pld := range dataPayloads(t, out) {
+		idx := gjson.Get(pld, "index").String()
+		switch gjson.Get(pld, "type").String() {
+		case "content_block_delta":
+			dt := gjson.Get(pld, "delta.type").String()
+			if dt == "signature_delta" {
+				got = append(got, idx+":"+dt+":"+gjson.Get(pld, "delta.signature").String())
+			} else {
+				got = append(got, idx+":"+dt)
+			}
+		case "content_block_stop":
+			got = append(got, idx+":stop")
+		}
+	}
+
+	assert.Equal(t, []string{
+		"0:thinking_delta", "0:signature_delta:sig-0", "0:stop",
+		"1:thinking_delta", "1:signature_delta:sig-1a", "1:signature_delta:sig-1b", "1:stop",
+	}, got)
 }
