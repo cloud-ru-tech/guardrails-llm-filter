@@ -71,10 +71,16 @@ type Config struct {
 // upstream itself (no Envoy hop), so the request the model receives is masked
 // and the response the client receives is demasked.
 type Upstream struct {
+	// Required enforces that at least one upstream URL (BaseURL or
+	// PathBaseURLs) is configured at boot. True by default so a missing or
+	// mistyped GUARDRAILS_UPSTREAM_BASE_URL fails fast; set false to run in
+	// scan-only mode (management API + /v1/scan + /healthz / /readyz).
+	Required bool `env:"REQUIRED" envDefault:"true"`
+
 	// BaseURL is the scheme://host[:port] of the upstream LLM provider; the
-	// guarded request path is appended to it. Required once the gateway is the
-	// data-plane server; validated (must be an absolute http/https URL) when
-	// set. A per-path override in PathBaseURLs takes precedence.
+	// guarded request path is appended to it. Required when Required is true
+	// and PathBaseURLs is empty; validated (must be an absolute http/https
+	// URL) when set. A per-path override in PathBaseURLs takes precedence.
 	BaseURL string `env:"BASE_URL"`
 
 	// Timeout bounds how long the gateway waits for the upstream response

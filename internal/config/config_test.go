@@ -101,6 +101,7 @@ func TestLoadListenAddr(t *testing.T) {
 func TestLoadUpstreamDefaults(t *testing.T) {
 	cfg, err := config.Load()
 	require.NoError(t, err)
+	assert.True(t, cfg.Upstream.Required)
 	// BaseURL is optional until the gateway is the data-plane server.
 	assert.Empty(t, cfg.Upstream.BaseURL)
 	assert.Equal(t, 120*time.Second, cfg.Upstream.Timeout)
@@ -109,6 +110,14 @@ func TestLoadUpstreamDefaults(t *testing.T) {
 	assert.Equal(t, 90*time.Second, cfg.Upstream.IdleConnTimeout)
 	assert.False(t, cfg.Upstream.InsecureSkipVerify)
 	assert.Empty(t, cfg.Upstream.PathBaseURLs)
+}
+
+func TestLoadUpstreamRequiredFalse(t *testing.T) {
+	t.Setenv("GUARDRAILS_UPSTREAM_REQUIRED", "false")
+
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	assert.False(t, cfg.Upstream.Required)
 }
 
 func TestLoadUpstreamFromEnv(t *testing.T) {

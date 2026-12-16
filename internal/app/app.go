@@ -308,6 +308,9 @@ func (e *App) Gateway() *gateway.Handler {
 	if e.gateway != nil {
 		return e.gateway
 	}
+	if e.cfg.Upstream.Required && e.cfg.Upstream.BaseURL == "" && len(e.cfg.Upstream.PathBaseURLs) == 0 {
+		panic(fmt.Errorf("no upstream configured: set GUARDRAILS_UPSTREAM_BASE_URL or GUARDRAILS_UPSTREAM_PATH_BASE_URLS (or GUARDRAILS_UPSTREAM_REQUIRED=false for scan-only mode)"))
+	}
 	// The interface value must be a nil literal when audit is disabled — a
 	// typed-nil *audit.Recorder would defeat the gateway's nil check.
 	var recorder gateway.AuditRecorder
@@ -323,9 +326,6 @@ func (e *App) Gateway() *gateway.Handler {
 	)
 	if err != nil {
 		panic(fmt.Errorf("create gateway handler: %w", err))
-	}
-	if e.cfg.Upstream.BaseURL == "" && len(e.cfg.Upstream.PathBaseURLs) == 0 {
-		panic(fmt.Errorf("no upstream configured: set GUARDRAILS_UPSTREAM_BASE_URL (or GUARDRAILS_UPSTREAM_PATH_BASE_URLS)"))
 	}
 	e.gateway = gw
 	return e.gateway
@@ -385,15 +385,20 @@ func (e *App) Start(ctx context.Context) error {
 
 	gatewaySrv := e.GatewayServer()
 	go func() {
-		logging.Info(ctx, "Starting gateway server", "addr", gatewaySrv.Addr, "upstream", e.cfg.Upstream.BaseURL)
+		if e.cfg.Upstream.BaseURL == "" && len(e.cfg.Upstream.PathBaseURLs) == 0 {
+			logging.Info(ctx, "Starting gateway server (scan-only: no upstream configured, proxy requests return 502)", "addr", gatewaySrv.Addr)
+		} else {
+			logging.Info(ctx, "Starting gateway server", "addr", gatewaySrv.Addr, "upstream", e.cfg.Upstream.BaseURL)
+		}
 		if err := gatewaySrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			logging.Error(ctx, "gateway server error", err)
 		}
 	}()
 
+	metricsSrv := e.MetricsServer()
 	go func() {
 		logging.Info(ctx, "Starting metrics server", "port", e.cfg.MetricsPort)
-		if err := e.MetricsServer().ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := metricsSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			logging.Error(ctx, "metrics server error", err)
 		}
 	}()
@@ -436,7 +441,10 @@ func (e *App) Start(ctx context.Context) error {
 		// Shut the data plane first so no new masking work starts, then the
 		// ops/control servers. Shutdown drains in-flight requests (bounded by
 		// shutdownCtx), including long-lived SSE responses.
-		gatewayErr := e.GatewayServer().Shutdown(shutdownCtx)
+		var gatewayErr error
+		if e.gatewayServer != nil {
+			gatewayErr = e.gatewayServer.Shutdown(shutdownCtx)
+		}
 
 		var apiErr error
 		if e.apiServer != nil {
@@ -458,7 +466,10 @@ func (e *App) Start(ctx context.Context) error {
 			}
 		}
 
-		metricsErr := e.MetricsServer().Shutdown(shutdownCtx)
+		var metricsErr error
+		if e.metricsServer != nil {
+			metricsErr = e.metricsServer.Shutdown(shutdownCtx)
+		}
 
 		// Drain the audit recorder before closing the store so in-flight
 		// (detached) writes are not lost. Bounded by shutdownCtx.

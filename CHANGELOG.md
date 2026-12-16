@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Scan-only mode without upstream URL** (`GUARDRAILS_UPSTREAM_REQUIRED=false`,
+  default `true`): lets the service boot for `POST /v1/scan` and the management
+  API without setting a dummy `GUARDRAILS_UPSTREAM_BASE_URL`. The data-plane
+  server stays up so `/healthz` and `/readyz` probes keep working while proxy
+  requests return `502 upstream not configured`; the default `true` preserves
+  fail-fast on misconfigured proxy deployments.
 - **Standalone HTTP data plane**: guardrails-llm-filter now runs as a standalone service
   that clients call directly (`GUARDRAILS_LISTEN_ADDR`, default `:8080`). It
   masks the request, forwards it to the configured upstream LLM provider itself,
