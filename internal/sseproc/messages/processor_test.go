@@ -260,6 +260,23 @@ func TestProcessor_TextBlock_Demasking(t *testing.T) {
 	assert.Equal(t, "Contact me at alice@example.com for details.", gjson.Get(payloads[1], "delta.text").String())
 }
 
+func TestProcessor_EventLineWithoutSpace_KeepsEventName(t *testing.T) {
+	p := New(replacing("<EMAIL_1>", "alice@example.com"))
+
+	// Qwen MaaS emits `event:NAME` without the optional space after the colon.
+	// The demasker returns each chunk inline, so the frames are rebuilt from
+	// the parsed event name; an empty name would make clients drop the delta.
+	body := "event:content_block_start\ndata:" + blockStart(0, "text") + "\n\n" +
+		"event:content_block_delta\ndata:" + textDelta("Contact <EMAIL_1>") + "\n\n" +
+		"event:content_block_stop\ndata:" + blockStop(0) + "\n\n"
+
+	out := processAll(t, p, []string{body})
+
+	assert.Contains(t, string(out), "event: content_block_delta\ndata:")
+	assert.Contains(t, string(out), "alice@example.com")
+	assert.NotContains(t, eventNames(t, out), "")
+}
+
 func TestProcessor_ToolUse_JSONDepthFlush(t *testing.T) {
 	// Build a tool_use block whose partial_json arrives in fragments that
 	// only complete the JSON object on the last fragment. The demasker
@@ -797,4 +814,122 @@ func TestInputJSONDeltaEscapesRestoredOriginals(t *testing.T) {
 	require.True(t, json.Valid([]byte(input)), "accumulated tool input must be valid JSON: %q", input)
 	assert.Equal(t, `say "hi" C:\tmp`, gjson.Get(input, "note").String())
 	assert.NotContains(t, input, "<SECRET_1>")
+}
+
+// The demask tail held for a thinking block is flushed as a synthetic
+// thinking_delta from content_block_stop. That flush must not happen after
+// signature_delta: Anthropic clients require signature_delta to be the last
+// event of a thinking block, and a signature moved mid-block truncates the
+// block on the client side.
+// Regression: found in the field with Claude Code (thinking truncated, tool
+// input mis-assembled) for any request that triggered a masking rule.
+func TestThinkingBlock_SignatureStaysLastWhenDemaskerBuffers(t *testing.T) {
+	p := New(buffering())
+
+	body := frame("content_block_start", blockStart(0, "thinking")) +
+		frame("content_block_delta", thinkingDelta(0, "Let me ")) +
+		frame("content_block_delta", thinkingDelta(0, "think.")) +
+		frame("content_block_delta", signatureDelta(0, "sig-1")) +
+		frame("content_block_stop", blockStop(0)) +
+		frame("message_delta", messageDelta()) +
+		frame("message_stop", messageStop()) +
+		doneFrame()
+
+	out := processAll(t, p, []string{body})
+
+	var order []string
+	var thinking string
+	for _, pld := range dataPayloads(t, out) {
+		switch gjson.Get(pld, "type").String() {
+		case "content_block_delta":
+			order = append(order, gjson.Get(pld, "delta.type").String())
+			thinking += gjson.Get(pld, "delta.thinking").String()
+		case "content_block_stop":
+			order = append(order, "content_block_stop")
+		}
+	}
+
+	// Everything the demasker held is emitted before the signature, and the
+	// signature is immediately followed by the block stop.
+	assert.Equal(t, []string{"thinking_delta", "signature_delta", "content_block_stop"}, order)
+	assert.Equal(t, "Let me think.", thinking)
+}
+
+// A signature still held when the upstream skips content_block_stop must be
+// emitted before message_stop, never after the terminal event.
+func TestThinkingBlock_HeldSignatureFlushedBeforeMessageStop(t *testing.T) {
+	p := New(buffering())
+
+	body := frame("content_block_start", blockStart(0, "thinking")) +
+		frame("content_block_delta", thinkingDelta(0, "Thinking.")) +
+		frame("content_block_delta", signatureDelta(0, "sig-1")) +
+		frame("message_delta", messageDelta()) +
+		frame("message_stop", messageStop()) +
+		doneFrame()
+
+	out := processAll(t, p, []string{body})
+
+	var seq []string
+	for _, pld := range dataPayloads(t, out) {
+		typ := gjson.Get(pld, "type").String()
+		if typ == "content_block_delta" {
+			seq = append(seq, gjson.Get(pld, "delta.type").String())
+			continue
+		}
+		seq = append(seq, typ)
+	}
+	thinkPos, sigPos, stopPos := -1, -1, -1
+	for i, typ := range seq {
+		switch typ {
+		case "thinking_delta":
+			thinkPos = i
+		case "signature_delta":
+			sigPos = i
+		case "message_stop":
+			stopPos = i
+		}
+	}
+	require.NotEqual(t, -1, thinkPos, "buffered thinking_delta must be flushed")
+	require.NotEqual(t, -1, sigPos, "signature_delta must be emitted, not dropped")
+	require.NotEqual(t, -1, stopPos, "message_stop must be emitted")
+	assert.Less(t, thinkPos, sigPos, "buffered thinking_delta must precede signature_delta")
+	assert.Less(t, sigPos, stopPos, "signature_delta must precede message_stop")
+}
+
+func TestThinkingBlock_MultipleBlocksAndChunkedSignature(t *testing.T) {
+	p := New(buffering())
+
+	body := frame("content_block_start", blockStart(0, "thinking")) +
+		frame("content_block_delta", thinkingDelta(0, "First.")) +
+		frame("content_block_delta", signatureDelta(0, "sig-0")) +
+		frame("content_block_stop", blockStop(0)) +
+		frame("content_block_start", blockStart(1, "thinking")) +
+		frame("content_block_delta", thinkingDelta(1, "Second.")) +
+		frame("content_block_delta", signatureDelta(1, "sig-1a")) +
+		frame("content_block_delta", signatureDelta(1, "sig-1b")) +
+		frame("content_block_stop", blockStop(1)) +
+		frame("message_stop", messageStop())
+
+	out := processAll(t, p, []string{body})
+
+	var got []string
+	for _, pld := range dataPayloads(t, out) {
+		idx := gjson.Get(pld, "index").String()
+		switch gjson.Get(pld, "type").String() {
+		case "content_block_delta":
+			dt := gjson.Get(pld, "delta.type").String()
+			if dt == "signature_delta" {
+				got = append(got, idx+":"+dt+":"+gjson.Get(pld, "delta.signature").String())
+			} else {
+				got = append(got, idx+":"+dt)
+			}
+		case "content_block_stop":
+			got = append(got, idx+":stop")
+		}
+	}
+
+	assert.Equal(t, []string{
+		"0:thinking_delta", "0:signature_delta:sig-0", "0:stop",
+		"1:thinking_delta", "1:signature_delta:sig-1a", "1:signature_delta:sig-1b", "1:stop",
+	}, got)
 }

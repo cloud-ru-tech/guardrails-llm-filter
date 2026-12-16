@@ -34,6 +34,24 @@ func TestClassifyFrame(t *testing.T) {
 			wantPayload: `{"a":1}`,
 		},
 		{
+			// SSE-legal frame without the space after "event:" — emitted by the
+			// Qwen MaaS Anthropic app. The name must survive classification,
+			// otherwise rebuilt frames go out as "event: " and clients that
+			// dispatch on the event name drop them.
+			name:        "event line without space",
+			frame:       "event:x\ndata: {\"a\":1}\n\n",
+			wantKind:    FrameEvent,
+			wantEvent:   "x",
+			wantPayload: `{"a":1}`,
+		},
+		{
+			name:        "event and data lines without space",
+			frame:       "event:x\ndata:{\"a\":1}\n\n",
+			wantKind:    FrameEvent,
+			wantEvent:   "x",
+			wantPayload: `{"a":1}`,
+		},
+		{
 			name:     "done sentinel with space",
 			frame:    "data: [DONE]\n\n",
 			wantKind: FrameDone,
